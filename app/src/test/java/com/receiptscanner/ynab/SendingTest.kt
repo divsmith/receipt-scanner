@@ -65,7 +65,7 @@ class SendingTest {
 
     @Test
     fun syncSkipsClosedHiddenAndTransferEntries() {
-        reply(200, """{"data":{"accounts":[{"id":"a","name":"Visa","on_budget":true,"closed":false,"note":null},{"id":"b","name":"Old","on_budget":true,"closed":true}]}}""")
+        reply(200, """{"data":{"accounts":[{"id":"a","name":"Visa","type":"creditCard","on_budget":true,"closed":false,"note":null},{"id":"c","name":"Bank","type":"checking","on_budget":true,"closed":false},{"id":"b","name":"Old","type":"creditCard","on_budget":true,"closed":true}]}}""")
         reply(200, """{"data":{"category_groups":[{"name":"Food","categories":[{"id":"c","name":"Groceries"},{"id":"d","name":"Gone","hidden":true}]}]}}""")
         reply(200, """{"data":{"payees":[{"id":"e","name":"Shop","transfer_account_id":null},{"id":"f","name":"Transfer : Visa","transfer_account_id":"a"}]}}""")
         val data = client.data("p")

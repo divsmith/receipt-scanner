@@ -1,6 +1,26 @@
 package com.receiptscanner.ynab.ui
 
 import android.app.Activity
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import com.receiptscanner.ynab.core.Matching
 import android.content.Context
 import androidx.activity.result.IntentSenderRequest
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
@@ -31,7 +51,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -84,22 +103,25 @@ fun SetupScreen(model: MainViewModel) = Page(model, "Connect to YNAB") {
 
 private fun captureFile(context: Context) = File(context.cacheDir, "captures/receipt.jpg")
 
+/** Opens the scanner, camera or photo library and hands the result to the model. */
+class Capture(val open: (Source) -> Unit)
+
 @Composable
-fun HomeScreen(model: MainViewModel) = Page(model, model.plan?.name.orEmpty()) {
+fun rememberCapture(model: MainViewModel): Capture {
     val context = LocalContext.current
     fun uri() = FileProvider.getUriForFile(context, "${context.packageName}.files", captureFile(context))
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
-        if (taken) model.scan(uri()) { captureFile(context).delete() }
+        if (taken) model.take(uri(), Source.CAMERA) { captureFile(context).delete() }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { chosen ->
-        if (chosen != null) model.scan(chosen) {}
+        if (chosen != null) model.take(chosen, Source.LIBRARY) {}
     }
 
     // Google's scanner has its own camera screen; it finds the receipt's edges and straightens it.
     val scanner = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
         val page = GmsDocumentScanningResult.fromActivityResultIntent(result.data)?.pages?.firstOrNull()?.imageUri
-        if (page != null) model.scan(page) { if (page.scheme == "file") File(page.path!!).delete() }
+        if (page != null) model.take(page, Source.SCANNER) { if (page.scheme == "file") File(page.path!!).delete() }
     }
     fun openScanner() {
         val options = GmsDocumentScannerOptions.Builder()
@@ -113,45 +135,124 @@ fun HomeScreen(model: MainViewModel) = Page(model, model.plan?.name.orEmpty()) {
             .addOnFailureListener { model.message = "The document scanner is unavailable: ${it.message}" }
     }
 
-    Button({ openScanner() }, Modifier.fillMaxWidth(), enabled = !model.busy) { Text("Scan receipt (auto-crop)") }
-    OutlinedButton(
-        {
-            captureFile(context).parentFile?.mkdirs()
-            camera.launch(uri())
-        },
-        Modifier.fillMaxWidth(), enabled = !model.busy,
-    ) { Text("Take receipt photo") }
-    OutlinedButton(
-        { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-        Modifier.fillMaxWidth(), enabled = !model.busy,
-    ) { Text("Choose an existing photo") }
-    TextButton({ model.form = Form() }, enabled = !model.busy) { Text("Enter without a photo") }
+    return Capture { source ->
+        when (source) {
+            Source.SCANNER -> openScanner()
+            Source.CAMERA -> {
+                captureFile(context).parentFile?.mkdirs()
+                camera.launch(uri())
+            }
+            Source.LIBRARY -> picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }
+    }
+}
 
-    ReaderChoice(model)
+@Composable
+fun HomeScreen(model: MainViewModel, capture: Capture) = Box(Modifier.fillMaxSize().padding(16.dp)) {
+    Column(Modifier.align(Alignment.TopCenter).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(model.plan?.name.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+            IconButton({ model.openSettings(true) }) { Icon(Icons.Filled.Settings, "Settings") }
+        }
+        if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        model.message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+    }
 
-    if (model.pending.isNotEmpty()) Text("Not in YNAB yet", style = MaterialTheme.typography.titleMedium)
-    model.pending.forEach { item ->
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp)) {
-                val value = BigDecimal.valueOf(item.draft.amount, 3).abs().setScale(2, java.math.RoundingMode.HALF_UP)
-                Text("${item.draft.payeeName}  $value  ${item.draft.date}")
-                Text(item.error ?: "Waiting to send")
-                if (item.error != null) {
-                    Row {
-                        TextButton({ model.retry(item) }) { Text("Retry") }
-                        TextButton({ model.discard(item) }) { Text("Discard") }
+    Column(Modifier.align(Alignment.Center).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        val size = Modifier.fillMaxWidth().height(56.dp)
+        Button({ capture.open(Source.SCANNER) }, size, enabled = !model.busy) { Text("Scan receipt (auto-crop)") }
+        OutlinedButton({ capture.open(Source.CAMERA) }, size, enabled = !model.busy) { Text("Take receipt photo") }
+        OutlinedButton({ capture.open(Source.LIBRARY) }, size, enabled = !model.busy) { Text("Choose an existing photo") }
+    }
+
+    if (model.pending.isNotEmpty()) {
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Not in YNAB yet", style = MaterialTheme.typography.titleMedium)
+            model.pending.forEach { item ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        val value = BigDecimal.valueOf(item.draft.amount, 3).abs().setScale(2, java.math.RoundingMode.HALF_UP)
+                        Text("${item.draft.payeeName}  $value  ${item.draft.date}")
+                        Text(item.error ?: "Waiting to send")
+                        if (item.error != null) {
+                            Row {
+                                TextButton({ model.retry(item) }) { Text("Retry") }
+                                TextButton({ model.discard(item) }) { Text("Discard") }
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
 
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton({ model.sync() }, enabled = !model.busy) { Text("Sync from YNAB") }
-        var confirm by remember { mutableStateOf(false) }
-        TextButton({ if (confirm) model.disconnect() else confirm = true }) {
-            Text(if (confirm) "Tap again: disconnect and drop unsent" else "Disconnect")
-        }
+@Composable
+private fun TopBar(title: String, onBack: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+        Text(title, style = MaterialTheme.typography.headlineSmall)
+    }
+}
+
+@Composable
+fun SettingsScreen(model: MainViewModel) = Column(
+    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+) {
+    TopBar("Settings") { model.openSettings(false) }
+    if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    model.message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+
+    Text("Receipt reading", style = MaterialTheme.typography.titleMedium)
+    ReaderChoice(model)
+
+    HorizontalDivider()
+    Text("YNAB", style = MaterialTheme.typography.titleMedium)
+    Text("Budget: ${model.plan?.name.orEmpty()}")
+    OutlinedButton({ model.sync() }, Modifier.fillMaxWidth(), enabled = !model.busy) { Text("Sync from YNAB") }
+    var confirm by remember { mutableStateOf(false) }
+    TextButton({ if (confirm) model.disconnect() else confirm = true }, enabled = !model.busy) {
+        Text(if (confirm) "Tap again: disconnect and drop unsent" else "Disconnect YNAB")
+    }
+}
+
+@Composable
+fun PreviewScreen(model: MainViewModel, photo: Photo, capture: Capture) = Column(
+    Modifier.fillMaxSize().padding(16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+) {
+    if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    model.message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+    Image(photo.image, "Receipt photo", Modifier.weight(1f).fillMaxWidth(), contentScale = ContentScale.Fit)
+    Button({ model.read() }, Modifier.fillMaxWidth().height(56.dp), enabled = !model.busy) { Text("Submit") }
+    OutlinedButton({ capture.open(photo.source) }, Modifier.fillMaxWidth().height(56.dp), enabled = !model.busy) { Text("Retry") }
+}
+
+/** The photo full screen; pinch to zoom and drag to move around it. */
+@Composable
+fun PhotoViewer(photo: Photo, onBack: () -> Unit) = Box(Modifier.fillMaxSize()) {
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    Image(
+        photo.image, "Receipt photo",
+        Modifier.fillMaxSize().clipToBounds()
+            .pointerInput(Unit) {
+                detectTransformGestures { _, pan, change, _ ->
+                    zoom = (zoom * change).coerceIn(1f, 5f)
+                    val x = size.width * (zoom - 1) / 2
+                    val y = size.height * (zoom - 1) / 2
+                    offset = Offset((offset.x + pan.x).coerceIn(-x, x), (offset.y + pan.y).coerceIn(-y, y))
+                }
+            }
+            .graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = offset.x, translationY = offset.y),
+        contentScale = ContentScale.Fit,
+    )
+    FilledTonalIconButton(onBack, Modifier.align(Alignment.TopStart).padding(8.dp)) {
+        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
     }
 }
 
@@ -205,8 +306,14 @@ private fun Dropdown(label: String, options: List<Pair<String?, String>>, select
 }
 
 @Composable
-fun ReviewScreen(model: MainViewModel) = Page(model, "Review transaction") {
+fun ReviewScreen(model: MainViewModel, photo: Photo) = Page(model, "Review transaction") {
     val form = model.form ?: return@Page
+
+    Image(
+        photo.image, "Receipt photo, tap to enlarge",
+        Modifier.fillMaxWidth().height(240.dp).clickable { model.enlarged = true },
+        contentScale = ContentScale.Fit,
+    )
 
     OutlinedTextField(form.payee, model::editPayee, Modifier.fillMaxWidth(), label = { Text("Vendor / payee") }, singleLine = true)
     val typed = form.payee.trim()
@@ -217,24 +324,20 @@ fun ReviewScreen(model: MainViewModel) = Page(model, "Review transaction") {
     }
 
     OutlinedTextField(
-        form.amount, { model.form = form.copy(amount = it) }, Modifier.fillMaxWidth(),
+        form.amount, { model.updateForm(form.copy(amount = it)) }, Modifier.fillMaxWidth(),
         label = { Text("Total") }, singleLine = true, isError = form.amount.isNotEmpty() && !form.amountOk,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
     )
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Switch(form.refund, { model.form = form.copy(refund = it) })
-        Text("This is a refund")
-    }
     OutlinedTextField(
-        form.date, { model.form = form.copy(date = it) }, Modifier.fillMaxWidth(),
+        form.date, { model.updateForm(form.copy(date = it)) }, Modifier.fillMaxWidth(),
         label = { Text("Date (YYYY-MM-DD)") }, singleLine = true, isError = !form.dateOk,
     )
 
     Dropdown("Card / account", model.data.accounts.map { it.id to it.name }, form.accountId) {
-        model.form = form.copy(accountId = it)
+        model.updateForm(form.copy(accountId = it))
     }
     form.cardLast4?.let { last4 ->
-        val matched = model.data.accounts.any { it.id == form.accountId && last4 in it.note }
+        val matched = Matching.accountsForCard(model.data.accounts, last4).any { it.id == form.accountId }
         Text(
             if (matched) "Matched card ending $last4." else "Card ending $last4: choose the account.",
             style = MaterialTheme.typography.bodySmall,
@@ -244,9 +347,9 @@ fun ReviewScreen(model: MainViewModel) = Page(model, "Review transaction") {
         "Category",
         listOf<Pair<String?, String>>(null to "Uncategorized") + model.data.categories.map { it.id to it.name },
         form.categoryId,
-    ) { model.form = form.copy(categoryId = it) }
-    OutlinedTextField(form.memo, { model.form = form.copy(memo = it) }, Modifier.fillMaxWidth(), label = { Text("Memo (optional)") })
+    ) { model.updateForm(form.copy(categoryId = it)) }
+    OutlinedTextField(form.memo, { model.updateForm(form.copy(memo = it)) }, Modifier.fillMaxWidth(), label = { Text("Memo (optional)") })
 
     Button({ model.submit() }, Modifier.fillMaxWidth(), enabled = form.complete && !model.busy) { Text("Submit to YNAB") }
-    TextButton({ model.form = null }) { Text("Cancel") }
+    TextButton({ model.discardReceipt() }, enabled = !model.busy) { Text("Cancel") }
 }

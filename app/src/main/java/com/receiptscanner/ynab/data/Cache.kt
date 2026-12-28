@@ -12,10 +12,13 @@ import java.io.File
 
 /** The last sync, replaced as a whole each time so nothing can be listed twice. */
 class Cache(context: Context) {
+    private companion object { const val VERSION = 2 }
+
     private val file = File(context.filesDir, "ynab.json")
 
     fun save(plan: Plan, data: YnabData) {
         val json = JSONObject()
+            .put("version", VERSION)
             .put("planId", plan.id)
             .put("planName", plan.name)
             .put("accounts", JSONArray(data.accounts.map { JSONObject().put("id", it.id).put("name", it.name).put("note", it.note) }))
@@ -34,6 +37,9 @@ class Cache(context: Context) {
             list("payees") { Payee(it.getString("id"), it.getString("name")) },
         )
     }.getOrNull()
+
+    /** Saved by an older build, which also kept bank accounts. */
+    fun outdated() = runCatching { JSONObject(file.readText()).optInt("version") < VERSION }.getOrDefault(false)
 
     fun clear() {
         file.delete()

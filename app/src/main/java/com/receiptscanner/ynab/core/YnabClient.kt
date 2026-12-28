@@ -56,7 +56,7 @@ class YnabClient(
 
     fun data(planId: String): YnabData {
         val accounts = call(url("plans/$planId/accounts")).getJSONArray("accounts").objects()
-            .filter { it.live() && it.optBoolean("on_budget") }
+            .filter { it.live() && it.optBoolean("on_budget") && it.text("type") == "creditCard" }
             .map { Account(it.getString("id"), it.getString("name"), it.text("note")) }
         val categories = call(url("plans/$planId/categories")).getJSONArray("category_groups").objects()
             .filter { it.live() }

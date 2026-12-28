@@ -1,7 +1,6 @@
 package com.receiptscanner.ynab.data
 
-import android.content.Context
-import android.net.Uri
+import android.graphics.Bitmap
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -12,8 +11,8 @@ import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
 
 /** Reads the printed lines of a receipt photo, entirely on the phone. */
-suspend fun readRows(context: Context, photo: Uri): List<String> {
-    val image = InputImage.fromFilePath(context, photo)
+suspend fun readRows(photo: Bitmap): List<String> {
+    val image = InputImage.fromBitmap(photo, 0)
     val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     try {
         val text = suspendCoroutine { done ->

@@ -16,6 +16,12 @@ class MatchingTest {
     }
 
     @Test
+    fun cardInTheAccountNameWinsOverTheNote() {
+        val accounts = listOf(Account("a", "Visa 4821", ""), Account("b", "Amex", "old card 4821"), Account("c", "Card 94821", ""))
+        assertEquals(listOf("a"), Matching.accountsForCard(accounts, "4821").map { it.id })
+    }
+
+    @Test
     fun payeeToleratesExtraWordsAndMisreads() {
         val payees = listOf(Payee("1", "Trader Joe's"), Payee("2", "Target"), Payee("3", "Shell"))
         assertEquals("1", Matching.payee(payees, listOf("TRADER JOES #552"))?.id)

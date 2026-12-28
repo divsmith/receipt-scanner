@@ -6,14 +6,15 @@ Photograph a receipt, check the pre-filled form, submit it to YNAB. For personal
 1. Build: `JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradlew testDebugUnitTest assembleDebug`
 2. Install: `adb install -r app/build/outputs/apk/debug/app-debug.apk`
 3. In the app, paste a YNAB personal access token (Account Settings, Developer Settings).
-4. Put each card's last 4 digits in its YNAB account note, then tap "Sync from YNAB".
+4. Only credit card accounts are listed. End each account's name (or note) with the card's last 4 digits so
+   it can be picked automatically. Sync, the reader and its API key are under the gear icon.
 
 ## Comparing the two capture buttons
 "Scan receipt (auto-crop)" uses Google's ML Kit document scanner; "Take receipt photo" uses the plain camera.
 Try both on the same receipts and keep whichever reads better.
 
 ## Receipt readers
-On the home screen, choose who reads receipts: this phone only (ML Kit), Groq or Claude. The cloud
+In Settings, choose who reads receipts: this phone only (ML Kit), Groq or Claude. The cloud
 choices need your own API key and send each receipt photo to that company. If the call fails, the
 phone reads it instead. To add a provider, implement `ReceiptReader` and list it in `CloudProvider`.
 

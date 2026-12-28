@@ -29,14 +29,27 @@ class MainActivity : ComponentActivity() {
             val colors = if (isSystemInDarkTheme()) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
             MaterialTheme(colorScheme = colors) {
                 Surface(Modifier.fillMaxSize()) {
+                    // Held here so a result still arrives whichever screen asked for it.
+                    val capture = rememberCapture(model)
                     Box(Modifier.safeDrawingPadding().imePadding()) {
+                        val photo = model.photo
                         when {
                             model.plan == null -> SetupScreen(model)
-                            model.form != null -> {
-                                BackHandler { model.form = null }
-                                ReviewScreen(model)
+                            model.settingsOpen -> {
+                                BackHandler { model.openSettings(false) }
+                                SettingsScreen(model)
                             }
-                            else -> HomeScreen(model)
+                            photo != null && model.enlarged -> {
+                                BackHandler { model.enlarged = false }
+                                PhotoViewer(photo) { model.enlarged = false }
+                            }
+                            photo != null -> {
+                                // A read in progress can't be stopped, so stay until it ends.
+                                BackHandler { if (!model.busy) model.discardReceipt() }
+                                if (model.form == null) PreviewScreen(model, photo, capture)
+                                else ReviewScreen(model, photo)
+                            }
+                            else -> HomeScreen(model, capture)
                         }
                     }
                 }

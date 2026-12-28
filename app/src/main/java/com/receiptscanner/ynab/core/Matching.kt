@@ -1,11 +1,15 @@
 package com.receiptscanner.ynab.core
 
 object Matching {
-    /** Accounts whose note contains these four digits as a number of their own. */
+    /**
+     * Accounts whose name carries these four digits as a number of their own; failing that,
+     * accounts whose note does.
+     */
     fun accountsForCard(accounts: List<Account>, last4: String?): List<Account> {
         if (last4 == null) return emptyList()
         val whole = Regex("""(?<!\d)${Regex.escape(last4)}(?!\d)""")
-        return accounts.filter { whole.containsMatchIn(it.note) }
+        return accounts.filter { whole.containsMatchIn(it.name) }
+            .ifEmpty { accounts.filter { whole.containsMatchIn(it.note) } }
     }
 
     private fun words(s: String): List<String> =

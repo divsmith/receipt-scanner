@@ -1,8 +1,12 @@
 package com.receiptscanner.ynab.ui
 
 import android.app.Application
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -36,7 +40,6 @@ data class Form(
     val payee: String = "",
     val amount: String = "",
     val date: String = LocalDate.now().toString(),
-    val refund: Boolean = false,
     val accountId: String? = null,
     val categoryId: String? = null,
     val memo: String = "",
@@ -48,10 +51,15 @@ data class Form(
     val complete get() = payee.isNotBlank() && amountOk && dateOk && accountId != null
 
     fun milliunits(): Long {
-        val units = value!!.movePointRight(3).setScale(0, RoundingMode.HALF_UP).longValueExact()
-        return if (refund) units else -units
+        // Receipts are spending, which YNAB records as negative.
+        return -value!!.movePointRight(3).setScale(0, RoundingMode.HALF_UP).longValueExact()
     }
 }
+
+enum class Source { SCANNER, CAMERA, LIBRARY }
+
+/** The receipt being worked on: [jpeg] is what a cloud reader is sent. */
+class Photo(val jpeg: ByteArray, val image: ImageBitmap, val source: Source)
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val tokens = TokenStore(app)
@@ -89,6 +97,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var plans by mutableStateOf<List<Plan>>(emptyList())
         private set
     var form by mutableStateOf<Form?>(null)
+        private set
+    var photo by mutableStateOf<Photo?>(null)
+        private set
+    var enlarged by mutableStateOf(false)
+    var settingsOpen by mutableStateOf(false)
+        private set
     var pending by mutableStateOf<List<Pending>>(emptyList())
         private set
     var busy by mutableStateOf(false)
@@ -106,6 +120,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             WorkManager.getInstance(app).getWorkInfosForUniqueWorkFlow(SendWorker.NAME).collect { refresh() }
         }
         if (outbox.all().any { it.error == null }) SendWorker.start(app)
+        if (cache.outdated()) sync()
+    }
+
+    fun openSettings(open: Boolean) {
+        message = null
+        settingsOpen = open
+    }
+
+    fun updateForm(changed: Form) {
+        form = changed
+    }
+
+    /** Leaves the photo and its form without sending anything. */
+    fun discardReceipt() {
+        suggestion?.cancel()
+        message = null
+        form = null
+        photo = null
+        enlarged = false
     }
 
     private fun refresh() {
@@ -151,54 +184,63 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun disconnect() {
+        discardReceipt()
+        settingsOpen = false
         tokens.clear()
-        CloudProvider.entries.forEach { keyStore(it).clear() }
-        chooseProvider(null)
         cache.clear()
         pending.forEach { outbox.remove(it.draft.ref) }
         refresh()
         plan = null
         plans = emptyList()
         data = YnabData()
-        form = null
     }
 
-    fun scan(photo: Uri, delete: () -> Unit) = work {
+    /** Takes in a new photo to preview. The original is deleted by [delete] straight away. */
+    fun take(uri: Uri, source: Source, delete: () -> Unit) = work {
         try {
-            var notice: String? = null
-            var lines = emptyList<String>()
-            var cloud: ParsedReceipt? = null
-            val chosen = provider
-            val key = chosen?.let { keyStore(it).load() }
-            if (chosen != null && key != null) {
-                try {
-                    cloud = withContext(Dispatchers.IO) { chosen.create(key).read(uploadJpeg(getApplication(), photo)) }
-                } catch (e: java.io.IOException) {
-                    // Offline, over the limit or a bad key: the phone can still read it.
-                    notice = "${e.message ?: "${chosen.company} could not be reached."} Read on this phone instead."
-                }
+            photo = withContext(Dispatchers.IO) {
+                val jpeg = uploadJpeg(getApplication(), uri)
+                Photo(jpeg, BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size).asImageBitmap(), source)
             }
-            val receipt = cloud ?: run {
-                val rows = withContext(Dispatchers.Default) { readRows(getApplication(), photo) }
-                lines = rows.take(8)
-                if (rows.isEmpty()) notice = "No text found. Retake the photo or fill in the form."
-                ReceiptParser.parse(rows)
-            }
-            val payee = Matching.payee(data.payees, listOfNotNull(receipt.vendor) + lines)
-            val matches = Matching.accountsForCard(data.accounts, receipt.cardLast4)
-            form = Form(
-                payee = payee?.name ?: receipt.vendor.orEmpty(),
-                amount = receipt.total?.toPlainString().orEmpty(),
-                date = (receipt.date ?: LocalDate.now()).toString(),
-                // Only a single match is safe to pick for the user.
-                accountId = matches.singleOrNull()?.id,
-                cardLast4 = receipt.cardLast4,
-            )
-            message = notice
-            suggestCategory()
         } finally {
             delete()
         }
+    }
+
+    /** Reads the previewed photo and fills in the form. */
+    fun read() = work {
+        val current = photo ?: return@work
+        var notice: String? = null
+        var lines = emptyList<String>()
+        var cloud: ParsedReceipt? = null
+        val chosen = provider
+        val key = chosen?.let { keyStore(it).load() }
+        if (chosen != null && key != null) {
+            try {
+                cloud = withContext(Dispatchers.IO) { chosen.create(key).read(current.jpeg) }
+            } catch (e: java.io.IOException) {
+                // Offline, over the limit or a bad key: the phone can still read it.
+                notice = "${e.message ?: "${chosen.company} could not be reached."} Read on this phone instead."
+            }
+        }
+        val receipt = cloud ?: run {
+            val rows = withContext(Dispatchers.Default) { readRows(current.image.asAndroidBitmap()) }
+            lines = rows.take(8)
+            if (rows.isEmpty()) notice = "No text found. Retake the photo or fill in the form."
+            ReceiptParser.parse(rows)
+        }
+        val payee = Matching.payee(data.payees, listOfNotNull(receipt.vendor) + lines)
+        val matches = Matching.accountsForCard(data.accounts, receipt.cardLast4)
+        form = Form(
+            payee = payee?.name ?: receipt.vendor.orEmpty(),
+            amount = receipt.total?.toPlainString().orEmpty(),
+            date = (receipt.date ?: LocalDate.now()).toString(),
+            // Only a single match is safe to pick for the user.
+            accountId = matches.singleOrNull()?.id,
+            cardLast4 = receipt.cardLast4,
+        )
+        message = notice
+        suggestCategory()
     }
 
     fun editPayee(name: String) {
@@ -246,8 +288,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             message = e.message
             return
         }
-        suggestion?.cancel()
-        form = null
+        discardReceipt()
         refresh()
         SendWorker.start(getApplication())
     }
