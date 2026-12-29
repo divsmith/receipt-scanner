@@ -1,6 +1,7 @@
 package com.receiptscanner.ynab.data
 
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -20,8 +21,18 @@ suspend fun readRows(photo: Bitmap): List<String> {
                 .addOnSuccessListener { done.resume(it) }
                 .addOnFailureListener { done.resumeWithException(it) }
         }
-        val boxes = text.textBlocks.flatMap { it.lines }.mapNotNull { line ->
-            line.boundingBox?.let { TextBox(line.text, it.left, it.top, it.bottom) }
+        val lines = text.textBlocks.flatMap { it.lines }
+        // A sideways or tilted receipt is turned upright first, or its printed lines cannot be told apart.
+        val tilt = lines.map { it.angle }.sorted().getOrElse(lines.size / 2) { 0f }
+        val upright = Matrix().apply { setRotate(-tilt) }
+        val boxes = lines.mapNotNull { line ->
+            line.cornerPoints?.let { corners ->
+                val points = corners.flatMap { listOf(it.x.toFloat(), it.y.toFloat()) }.toFloatArray()
+                upright.mapPoints(points)
+                val xs = points.filterIndexed { i, _ -> i % 2 == 0 }
+                val ys = points.filterIndexed { i, _ -> i % 2 == 1 }
+                TextBox(line.text, xs.min().toInt(), ys.min().toInt(), ys.max().toInt())
+            }
         }
         return ReceiptParser.rows(boxes)
     } finally {

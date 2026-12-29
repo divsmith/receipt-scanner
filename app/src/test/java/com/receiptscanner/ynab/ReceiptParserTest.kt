@@ -61,4 +61,26 @@ class ReceiptParserTest {
         )
         assertEquals(listOf("SHOP", "TOTAL 9.99"), rows)
     }
+
+    @Test
+    fun readsDatesWithMonthNamesOrLostSlashes() {
+        assertEquals(LocalDate.of(2026, 3, 3), ReceiptParser.date(listOf("03-Mar-2026 1:23P"), today))
+        assertEquals(LocalDate.of(2026, 2, 14), ReceiptParser.date(listOf("02 14 2026 10.45:12"), today))
+    }
+
+    @Test
+    fun aTimeIsNotAnAmount() {
+        assertNull(ReceiptParser.total(listOf("02/14/2026 10.45:12")))
+    }
+
+    @Test
+    fun aLongMaskBeatsAShortOne() {
+        assertEquals("4821", ReceiptParser.cardLast4(listOf("XXX5555 Drawer: 1", "XXXXXXXXXXXX4821")))
+        assertEquals("4821", ReceiptParser.cardLast4(listOf("Card Number: XX0X4821")))
+    }
+
+    @Test
+    fun bannersAreNotTheStoreName() {
+        assertEquals("CORNER DINER", ReceiptParser.vendor(listOf("REPRINT", "For a chance to win", "CORNER DINER")))
+    }
 }
